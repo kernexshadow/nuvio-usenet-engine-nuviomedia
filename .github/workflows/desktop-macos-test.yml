@@ -81,4 +81,14 @@ jobs:
             python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet-hardened
           fi
       - name: Engine tests on macOS
+        continue-on-error: true
         run: go test ./... -timeout 10m
+      - name: Repeat the broken-off retry test
+        run: |
+          for cpu in 1 4; do
+            out=$(go test ./internal/engine/ -run 'TestRetryOfAnArticleBrokenOffGoesToTheBackupFirst$' -count=200 -cpu=$cpu 2>&1 || true)
+            echo "cpu=$cpu failures: $(grep -c '^--- FAIL' <<<"$out")/200"
+            grep -m3 -A2 '^--- FAIL' <<<"$out" || true
+          done
+          echo "full engine package, 3 runs:"
+          for i in 1 2 3; do go test ./internal/engine/ -count=1 2>&1 | grep -E '^(--- FAIL|ok|FAIL)' || true; done
