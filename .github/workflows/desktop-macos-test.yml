@@ -1,0 +1,75 @@
+name: Desktop sidecar on macOS (test)
+
+on:
+  push:
+    branches: [test/macos-desktop-sidecar]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          go version
+          lipo -info third_party/rapidyenc/librapidyenc_darwin.a
+      - name: Build the sidecar as it is
+        id: asis
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p build/desktop
+          for arch in arm64 amd64; do
+            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -o build/desktop/nuvio-usenet-$arch ./cmd/nuvio-usenet
+          done
+      - name: Build with libc++ (only if the build as it is failed)
+        if: steps.asis.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          sed -i '' 's|^\(#cgo darwin,!ios LDFLAGS: .*\) -lstdc++$|\1 -lc++|' third_party/rapidyenc/cgo.go
+          grep -n 'darwin,!ios' third_party/rapidyenc/cgo.go
+          mkdir -p build/desktop
+          for arch in arm64 amd64; do
+            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -o build/desktop/nuvio-usenet-$arch ./cmd/nuvio-usenet
+          done
+      - name: Make a universal binary
+        run: |
+          set -euo pipefail
+          cd build/desktop
+          lipo -create -output nuvio-usenet nuvio-usenet-arm64 nuvio-usenet-amd64
+          lipo -info nuvio-usenet
+          ls -l
+          otool -L nuvio-usenet-arm64
+          codesign -dv nuvio-usenet-arm64 2>&1 | grep -E 'Signature|flags' || true
+      - name: Run arm64 natively
+        run: python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-arm64
+      - name: Run the universal binary
+        run: python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet
+      - name: Run x86_64 under Rosetta
+        run: |
+          set -euo pipefail
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            sudo softwareupdate --install-rosetta --agree-to-license
+          fi
+          python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet
+      - name: Run with hardened runtime (as notarization requires)
+        run: |
+          set -euo pipefail
+          cp build/desktop/nuvio-usenet build/desktop/nuvio-usenet-hardened
+          codesign --force --sign - --options runtime --timestamp=none build/desktop/nuvio-usenet-hardened
+          codesign -dv build/desktop/nuvio-usenet-hardened 2>&1 | grep -E 'flags' || true
+          python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-hardened
+          python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet-hardened
+      - name: Engine tests on macOS
+        run: go test ./... -timeout 10m
