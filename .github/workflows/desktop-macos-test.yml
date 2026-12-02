@@ -13,28 +13,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15]
+        runner: [macos-15-intel]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: With the fix - diagnosis
-        run: |
-          uname -m
-          go test ./internal/engine/ -run 'TestDiagBrokenOffThenPriority$' -count=1 -v 2>&1 | grep -vE '^=== RUN'
-      - name: With the fix - original test x200
-        run: |
-          out=$(go test ./internal/engine/ -run 'TestRetryOfAnArticleBrokenOffGoesToTheBackupFirst$' -count=200 2>&1 || true)
-          echo "failures: $(grep -c '^--- FAIL' <<<"$out")/200"
-      - name: With the fix - engine tests
-        run: go test ./... -count=1 -timeout 15m 2>&1 | grep -E '^(ok|FAIL|--- FAIL|panic)' || true
       - name: nntppool tests with and without the fix
         run: |
           (cd third_party/nntppool && go test ./... -count=1 -timeout 15m 2>&1 | grep -E '^--- FAIL' | sed 's/ (.*//' | sort > /tmp/fix.txt || true)
-          git checkout HEAD~1 -- third_party/nntppool/nntp.go
+          git checkout HEAD~2 -- third_party/nntppool/nntp.go
+          git diff --cached --stat
           (cd third_party/nntppool && go test ./... -count=1 -timeout 15m 2>&1 | grep -E '^--- FAIL' | sed 's/ (.*//' | sort > /tmp/base.txt || true)
           echo "base failures: $(wc -l < /tmp/base.txt), fix failures: $(wc -l < /tmp/fix.txt)"
           echo "only with the fix:"; comm -13 /tmp/base.txt /tmp/fix.txt
