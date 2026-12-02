@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-14, macos-15, macos-26]
+        runner: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -21,74 +21,7 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - name: Toolchain
+      - name: Diagnose the broken-off retry test
         run: |
-          sw_vers
           uname -m
-          xcodebuild -version
-          go version
-          lipo -info third_party/rapidyenc/librapidyenc_darwin.a
-      - name: Build the sidecar as it is
-        id: asis
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          mkdir -p build/desktop
-          for arch in arm64 amd64; do
-            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -o build/desktop/nuvio-usenet-$arch ./cmd/nuvio-usenet
-          done
-      - name: Build with libc++ (only if the build as it is failed)
-        if: steps.asis.outcome == 'failure'
-        run: |
-          set -euo pipefail
-          sed -i '' 's|^\(#cgo darwin,!ios LDFLAGS: .*\) -lstdc++$|\1 -lc++|' third_party/rapidyenc/cgo.go
-          grep -n 'darwin,!ios' third_party/rapidyenc/cgo.go
-          mkdir -p build/desktop
-          for arch in arm64 amd64; do
-            CGO_ENABLED=1 GOOS=darwin GOARCH=$arch go build -trimpath -o build/desktop/nuvio-usenet-$arch ./cmd/nuvio-usenet
-          done
-      - name: Make a universal binary
-        run: |
-          set -euo pipefail
-          cd build/desktop
-          lipo -create -output nuvio-usenet nuvio-usenet-arm64 nuvio-usenet-amd64
-          lipo -info nuvio-usenet
-          ls -l
-          otool -L nuvio-usenet-arm64 nuvio-usenet-amd64
-          codesign -dv nuvio-usenet-arm64 2>&1 | grep -E 'Signature|flags' || true
-      - name: Run the native slice
-        run: |
-          case "$(uname -m)" in arm64) slice=arm64 ;; *) slice=amd64 ;; esac
-          python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-$slice
-      - name: Run the universal binary
-        run: python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet
-      - name: Run x86_64 under Rosetta
-        if: runner.arch == 'ARM64'
-        run: |
-          set -euo pipefail
-          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
-            sudo softwareupdate --install-rosetta --agree-to-license
-          fi
-          python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet
-      - name: Run with hardened runtime (as notarization requires)
-        run: |
-          set -euo pipefail
-          cp build/desktop/nuvio-usenet build/desktop/nuvio-usenet-hardened
-          codesign --force --sign - --options runtime --timestamp=none build/desktop/nuvio-usenet-hardened
-          codesign -dv build/desktop/nuvio-usenet-hardened 2>&1 | grep -E 'flags' || true
-          python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-hardened
-          if [ "$(uname -m)" = arm64 ]; then
-            python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet-hardened
-          fi
-      - name: Engine tests on macOS
-        continue-on-error: true
-        run: go test ./... -timeout 10m
-      - name: Repeat the broken-off retry test
-        run: |
-          for cpu in 1 4; do
-            out=$(go test ./internal/engine/ -run 'TestRetryOfAnArticleBrokenOffGoesToTheBackupFirst$' -count=200 -cpu=$cpu 2>&1 || true)
-            echo "cpu=$cpu failures: $(grep -c '^--- FAIL' <<<"$out")/200"
-            grep -m3 -A2 '^--- FAIL' <<<"$out" || true
-          done
-          echo "full engine package, 3 runs:"
-          for i in 1 2 3; do go test ./internal/engine/ -count=1 2>&1 | grep -E '^(--- FAIL|ok|FAIL)' || true; done
+          go test ./internal/engine/ -run 'TestDiagBrokenOffThenPriority$' -count=1 -v 2>&1 | grep -vE '^=== RUN'
