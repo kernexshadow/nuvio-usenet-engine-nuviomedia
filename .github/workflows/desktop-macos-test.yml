@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -50,13 +54,16 @@ jobs:
           lipo -create -output nuvio-usenet nuvio-usenet-arm64 nuvio-usenet-amd64
           lipo -info nuvio-usenet
           ls -l
-          otool -L nuvio-usenet-arm64
+          otool -L nuvio-usenet-arm64 nuvio-usenet-amd64
           codesign -dv nuvio-usenet-arm64 2>&1 | grep -E 'Signature|flags' || true
-      - name: Run arm64 natively
-        run: python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-arm64
+      - name: Run the native slice
+        run: |
+          case "$(uname -m)" in arm64) slice=arm64 ;; *) slice=amd64 ;; esac
+          python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-$slice
       - name: Run the universal binary
         run: python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet
       - name: Run x86_64 under Rosetta
+        if: runner.arch == 'ARM64'
         run: |
           set -euo pipefail
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
@@ -70,6 +77,8 @@ jobs:
           codesign --force --sign - --options runtime --timestamp=none build/desktop/nuvio-usenet-hardened
           codesign -dv build/desktop/nuvio-usenet-hardened 2>&1 | grep -E 'flags' || true
           python3 .github/desktop-test/smoke.py build/desktop/nuvio-usenet-hardened
-          python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet-hardened
+          if [ "$(uname -m)" = arm64 ]; then
+            python3 .github/desktop-test/smoke.py arch -x86_64 build/desktop/nuvio-usenet-hardened
+          fi
       - name: Engine tests on macOS
         run: go test ./... -timeout 10m
